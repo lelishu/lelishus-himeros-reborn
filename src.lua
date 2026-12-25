@@ -1,4 +1,5 @@
 --!optimize 2
+--s
 local __M = {}
 local __C = {}
 local function __req(id)
@@ -33895,7 +33896,8 @@ function UI.mount()
 
     do
         local uis = game:GetService("UserInputService")
-        if (uis.TouchEnabled or (Library and Library.IsMobile)) and win and win.ScreenGui then
+        local targetGui = win and (win.Gui or win.ScreenGui)
+        if (uis.TouchEnabled or (Library and Library.IsMobile)) and targetGui then
             local mBtn = Instance.new("ImageButton")
             mBtn.Name = "MobileMenuBtn"
             mBtn.Size = UDim2.new(0, 44, 0, 44)
@@ -33905,7 +33907,7 @@ function UI.mount()
             mBtn.Image = "rbxassetid://80534883972788"
             mBtn.ScaleType = Enum.ScaleType.Fit
             mBtn.ZIndex = 100
-            mBtn.Parent = win.ScreenGui
+            mBtn.Parent = targetGui
 
             local corner = Instance.new("UICorner")
             corner.CornerRadius = UDim.new(1, 0)
@@ -33916,14 +33918,14 @@ function UI.mount()
             stroke.Thickness = 1.5
             stroke.Parent = mBtn
 
-            local mDragging = false
+            local dragInput = nil
             local mDragStart = nil
             local mStartPos = nil
             local movedDist = 0
 
             mBtn.InputBegan:Connect(function(input)
                 if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    mDragging = true
+                    dragInput = input
                     mDragStart = input.Position
                     mStartPos = mBtn.Position
                     movedDist = 0
@@ -33931,16 +33933,16 @@ function UI.mount()
             end)
 
             uis.InputChanged:Connect(function(input)
-                if mDragging and mDragStart and mStartPos and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+                if dragInput and mDragStart and mStartPos and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
                     local delta = input.Position - mDragStart
                     movedDist = math.max(movedDist, delta.Magnitude)
                     mBtn.Position = UDim2.new(mStartPos.X.Scale, mStartPos.X.Offset + delta.X, mStartPos.Y.Scale, mStartPos.Y.Offset + delta.Y)
                 end
             end)
 
-            mBtn.InputEnded:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    mDragging = false
+            uis.InputEnded:Connect(function(input)
+                if dragInput and input == dragInput then
+                    dragInput = nil
                     if movedDist < 8 then
                         win:SetVisible(not win.Visible)
                     end
