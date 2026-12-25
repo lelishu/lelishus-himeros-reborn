@@ -1,5 +1,4 @@
 --!optimize 2
---s
 local __M = {}
 local __C = {}
 local function __req(id)
@@ -591,12 +590,6 @@ function Draggable.clampToScreen(frame: GuiObject, library: any?, screenGui: Scr
         dx = maxAllowedX - abs.X
     end
     local topSlack = 0
-    if not allowTopBar then
-        local availH = maxY - minY
-        if (library and library.IsMobile) or availH <= sz.Y + 30 then
-            topSlack = 60
-        end
-    end
     local minAllowedY = math.min(minY - topSlack, maxY - sz.Y)
     local maxAllowedY = math.max(minY, maxY - sz.Y)
     if abs.Y < minAllowedY then
@@ -608,9 +601,6 @@ function Draggable.clampToScreen(frame: GuiObject, library: any?, screenGui: Scr
         local scale = 1
         if getScaleFn then
             scale = getScaleFn()
-        else
-            local sc = frame:FindFirstChildOfClass("UIScale")
-            if sc and sc.Scale > 0 then scale = sc.Scale end
         end
         frame.Position = UDim2.new(
             frame.Position.X.Scale,
@@ -1400,8 +1390,11 @@ function Library:ApplyUIScaleTo(instance, scale)
     return scaleObj
 end
 
-function Library:SetUIScale(scale)
+function Library:SetUIScale(scale, isAuto)
     if type(scale) ~= "number" or scale <= 0 then scale = 1.0 end
+    if not isAuto then
+        self._userScaleOverride = true
+    end
     self.UIScale = scale
     self.Flags["Settings_UIScale"] = scale
 
@@ -1422,6 +1415,19 @@ function Library:SetUIScale(scale)
     if self.NotifGui then
         self:ApplyUIScaleTo(self.NotifGui, scale)
     end
+end
+
+function Library:_ComputeAutoScale(baseSize, screenGui)
+    local minX, minY, maxX, maxY = self:GetSafeBounds(screenGui, false)
+    local availW = math.max(120, maxX - minX - 12)
+    local availH = math.max(120, maxY - minY - 12)
+    local bw = (baseSize and baseSize.X and baseSize.X.Offset > 0) and baseSize.X.Offset or 756
+    local bh = (baseSize and baseSize.Y and baseSize.Y.Offset > 0) and baseSize.Y.Offset or 548
+    local fit = math.min(availW / bw, availH / bh)
+    if fit >= 0.98 then
+        return 1.0
+    end
+    return math.clamp(math.floor(fit * 100) / 100, 0.42, 0.98)
 end
 
 function Library:ForceUpdateKeybinds()
@@ -2080,13 +2086,15 @@ function Library:CreateWindow(config)
 
     local cam = Env.Workspace.CurrentCamera
     local vpY = cam and cam.ViewportSize and cam.ViewportSize.Y or 600
-    local isSmallScreen = self.IsMobile or isMobileDetected or (vpY < 450)
-    if isSmallScreen and (self.UIScale == nil or self.UIScale == 1.0) then
-        self.UIScale = 0.85
+    local vpX = cam and cam.ViewportSize and cam.ViewportSize.X or 800
+    local isSmallScreen = self.IsMobile or isMobileDetected or (vpY < 580) or (vpX < 790)
+    local autoScale = self:_ComputeAutoScale(size, screenGui)
+    if not self._userScaleOverride then
+        self.UIScale = autoScale
     end
-    local yOffset = if isSmallScreen then 0 else 20
+    local yOffset = if isSmallScreen then 14 else 0
 
-    local mainFrame = UIHelper.create("CanvasGroup", { Size = size, Position = UDim2.new(0.5, -size.X.Offset * 0.5, 0.5, -size.Y.Offset * 0.5 + yOffset), BackgroundColor3 = Theme.Content, BackgroundTransparency = 0, GroupTransparency = 1, Visible = false, Active = true, Corner = 10, Stroke = { Name = "MainStroke", Color = Theme.ContentStroke }, Parent = screenGui })
+    local mainFrame = UIHelper.create("CanvasGroup", { AnchorPoint = Vector2.new(0.5, 0.5), Size = size, Position = UDim2.new(0.5, 0, 0.5, yOffset), BackgroundColor3 = Theme.Content, BackgroundTransparency = 0, GroupTransparency = 1, Visible = false, Active = true, Corner = 10, Stroke = { Name = "MainStroke", Color = Theme.ContentStroke }, Parent = screenGui })
     local mainStroke = mainFrame:FindFirstChild("MainStroke")
     local cursorModal = UIHelper.create("TextButton", {
         Name = "UILib_CursorModal",
@@ -2153,8 +2161,27 @@ function Library:CreateWindow(config)
     local dragEndedConn: RBXScriptConnection? = nil
 
     local clampMainFrameToViewport = Draggable.bindViewportClamp(mainFrame, self, screenGui, false, cleaner, function()
+        if not self._userScaleOverride then
+            local want = self:_ComputeAutoScale(winObj and winObj.BaseSize or size, screenGui)
+            if math.abs((self.UIScale or 1) - want) > 0.01 then
+                self:SetUIScale(want, true)
+                Draggable.clampToScreen(mainFrame, self, screenGui, false)
+            end
+        end
         if winObj then
             winObj.TargetPosition = mainFrame.Position
+        end
+    end)
+    task.defer(function()
+        if mainFrame and mainFrame.Parent then
+            if not self._userScaleOverride then
+                local want = self:_ComputeAutoScale(winObj and winObj.BaseSize or size, screenGui)
+                if math.abs((self.UIScale or 1) - want) > 0.01 then
+                    self:SetUIScale(want, true)
+                end
+            end
+            Draggable.clampToScreen(mainFrame, self, screenGui, false)
+            if winObj then winObj.TargetPosition = mainFrame.Position end
         end
     end)
 
@@ -2208,7 +2235,7 @@ function Library:CreateWindow(config)
         _CursorBound = false,
         Tabs = {},
         ActiveTab = nil,
-        TargetPosition = UDim2.new(0.5, -size.X.Offset * 0.5, 0.5, -size.Y.Offset * 0.5),
+        TargetPosition = UDim2.new(0.5, 0, 0.5, yOffset),
         Visible = false
     }, Window)
     self.Window = winObj
@@ -16063,6 +16090,11 @@ function Function.CharacterExecute(realChar, dataKey, _, requestID)
 
                         local old = parent:FindFirstChild(shellName)
                         if old then pcall(function() old:Destroy() end) end
+                        local uri = Function.GetAsset(meshPath)
+                        if not (uri and uri ~= "" and Function.CachedCreateMeshPartAsync) then return end
+                        local okM, src = pcall(Function.CachedCreateMeshPartAsync, uri, Enum.CollisionFidelity.Box, Enum.RenderFidelity.Performance)
+                        if not (okM and src and src:IsA("MeshPart")) then return end
+
                         local shell = innerPart:Clone()
                         shell.Name = shellName
                         for _, ch in ipairs(shell:GetChildren()) do
@@ -16070,13 +16102,32 @@ function Function.CharacterExecute(realChar, dataKey, _, requestID)
                                 pcall(function() ch:Destroy() end)
                             end
                         end
-                        local uri = Function.GetAsset(meshPath)
-                        if uri and uri ~= "" and Function.CachedCreateMeshPartAsync then
-                            local okM, src = pcall(Function.CachedCreateMeshPartAsync, uri, Enum.CollisionFidelity.Box, Enum.RenderFidelity.Performance)
-                            if okM and src then
-                                pcall(function() shell:ApplyMesh(src) end)
-                                pcall(function() src:Destroy() end)
+                        local applied = pcall(function() shell:ApplyMesh(src) end)
+                        local swapped = applied and src.MeshId ~= "" and shell.MeshId == src.MeshId and shell.MeshId ~= innerPart.MeshId
+                        if swapped then
+                            pcall(function() src:Destroy() end)
+                        else
+                            local bones = {}
+                            for _, ch in ipairs(shell:GetChildren()) do
+                                if ch:IsA("Bone") then table.insert(bones, ch) end
                             end
+                            src.Name = shellName
+                            src.Color = innerPart.Color
+                            src.Material = innerPart.Material
+                            src.Reflectance = innerPart.Reflectance
+                            src.CastShadow = innerPart.CastShadow
+                            src.CustomPhysicalProperties = innerPart.CustomPhysicalProperties
+                            src.EnableFluidForces = innerPart.EnableFluidForces
+                            for _, ch in ipairs(src:GetChildren()) do
+                                if ch:IsA("SurfaceAppearance") or ch:IsA("Motor6D") or ch:IsA("Weld") or ch:IsA("WeldConstraint") then
+                                    pcall(function() ch:Destroy() end)
+                                end
+                            end
+                            if not src:FindFirstChildWhichIsA("Bone") then
+                                for _, b in ipairs(bones) do b.Parent = src end
+                            end
+                            pcall(function() shell:Destroy() end)
+                            shell = src
                         end
                         shell.Size = innerPart.Size * scaleMul
                         shell.CFrame = innerPart.CFrame
